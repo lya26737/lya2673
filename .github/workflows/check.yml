@@ -121,6 +121,26 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v4
 
+      - name: Sync nodes.txt to edgetunnel KV
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_KV_NAMESPACE_ID: ${{ secrets.CF_KV_NAMESPACE_ID }}
+        run: |
+          set -u
+          if [ -z "${CF_API_TOKEN:-}" ] || [ -z "${CF_ACCOUNT_ID:-}" ] || [ -z "${CF_KV_NAMESPACE_ID:-}" ]; then
+            echo "::notice::未配置 CF_API_TOKEN / CF_ACCOUNT_ID / CF_KV_NAMESPACE_ID，跳过同步到 edgetunnel"
+            exit 0
+          fi
+          url="https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/storage/kv/namespaces/${CF_KV_NAMESPACE_ID}/values/ADD.txt"
+          code=$(curl -sS -o /tmp/kv-put.json -w '%{http_code}' --max-time 60 \
+            -H "Authorization: Bearer ${CF_API_TOKEN}" \
+            -H 'Content-Type: text/plain' \
+            -X PUT --data-binary @public/nodes.txt "${url}")
+          echo "写入 edgetunnel ADD.txt -> HTTP ${code} ($(wc -l < public/nodes.txt) 行)"
+          cat /tmp/kv-put.json 2>/dev/null || true
+          [ "${code}" = "200" ] || { echo "::error::同步到 edgetunnel 失败（HTTP ${code}）"; exit 1; }
+
       - name: Show site URL
         run: |
           echo "订阅地址：https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/nodes.txt"
