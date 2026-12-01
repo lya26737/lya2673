@@ -22,7 +22,7 @@ on:
         default: '25'
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -145,3 +145,29 @@ jobs:
         run: |
           echo "订阅地址：https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/nodes.txt"
           echo "仪表盘：  https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/"
+
+      - name: Keepalive commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -u
+          # GitHub 规则：仓库连续 60 天没有任何提交，schedule 定时任务会被自动停用。
+          # 这里在「距上次保活满 30 天」时自动提交一次 .keepalive，永不断供。
+          today=$(date -u +%F)
+          prev=$(cat .keepalive 2>/dev/null | tr -d '[:space:]')
+          prev=${prev:-1970-01-01}
+          prev_ts=$(date -u -d "$prev" +%s 2>/dev/null || echo 0)
+          now_ts=$(date -u -d "$today" +%s)
+          age=$(( (now_ts - prev_ts) / 86400 ))
+          echo "上次保活：${prev}（${age} 天前）"
+          if [ "${age}" -lt 30 ]; then
+            echo "未满 30 天，本次跳过保活提交"
+            exit 0
+          fi
+          printf '%s\n' "${today}" > .keepalive
+          git config user.name "keepalive-bot"
+          git config user.email "keepalive-bot@users.noreply.github.com"
+          git add .keepalive
+          git commit -m "chore: keepalive ${today}（防止 60 天无提交导致定时任务停用）"
+          git push
+          echo "保活提交完成：${today}"
