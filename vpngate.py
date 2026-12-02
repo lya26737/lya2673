@@ -354,30 +354,46 @@ def make_session(pool_size: int = 32, retries: int = 2) -> requests.Session:
 # ---------------------------------------------------------------------------
 # 数据抓取与解析
 # ---------------------------------------------------------------------------
-def fetch_vpngate(cfg: Config, session: requests.Session) -> tuple[list[dict[str, Any]], str]:
-    try:
-        log("VPN GATE", f"获取官方 API: {cfg.vpngate_api}")
-        resp = session.get(cfg.vpngate_api, timeout=cfg.http_timeout)
-        resp.raise_for_status()
-        rows = parse_csv(resp.text)
-        if rows:
-            log("VPN GATE", f"主源(官方 API) 获取到 {len(rows)} 个原始节点")
-            return rows, "vpngate.net/api/iphone"
-        raise RuntimeError("官方 API 返回 0 行数据")
-    except Exception as exc:  # noqa: BLE001 - 需要降级到镜像
-        log("VPN GATE", f"官方 API 获取失败: {exc}")
+def _fetch_sources(cfg: Config, session: requests.Session) -> list[tuple[str, str]]:
+    """数据源候选列表：官方 API 的 http/https 变体 + 镜像。
 
-    try:
-        log("VPN GATE", f"回退镜像: {cfg.vpngate_mirror}")
-        resp = session.get(cfg.vpngate_mirror, timeout=cfg.http_timeout)
-        resp.raise_for_status()
-        rows = parse_mirror_json(resp.json())
-        if rows:
-            log("VPN GATE", f"回退源(镜像) 获取到 {len(rows)} 个原始节点")
-            return rows, "github-mirror"
-    except Exception as exc:  # noqa: BLE001
-        log("VPN GATE", f"回退镜像也失败: {exc}")
-    die("VPN GATE", "官方 API 与回退镜像均不可用，数据源完全失败")
+    官方 API 只发 HTTP，但部分网络会拦 80 端口；HTTPS 端点同样可用，
+    所以两者都试，避免单点抖动直接判死。
+    """
+    api = cfg.vpngate_api
+    candidates: list[tuple[str, str]] = [("官方 API", api)]
+    if api.startswith("http://"):
+        candidates.append(("官方 API(HTTPS)", "https://" + api[len("http://"):]))
+    elif api.startswith("https://"):
+        candidates.append(("官方 API(HTTP)", "http://" + api[len("https://"):]))
+    if cfg.vpngate_mirror:
+        candidates.append(("回退镜像", cfg.vpngate_mirror))
+    return candidates
+
+
+def fetch_vpngate(cfg: Config, session: requests.Session) -> tuple[list[dict[str, Any]], str]:
+    errors: list[str] = []
+    for label, url in _fetch_sources(cfg, session):
+        try:
+            log("VPN GATE", f"{label}: {url}")
+            resp = session.get(url, timeout=cfg.http_timeout)
+            resp.raise_for_status()
+            text = resp.text
+            if "HostName" in text[:2000] or text.lstrip().startswith(("*vpn_servers", "#")):
+                rows = parse_csv(text)
+                source = "vpngate.net/api/iphone"
+            else:
+                rows = parse_mirror_json(resp.json())
+                source = "github-mirror"
+            if rows:
+                log("VPN GATE", f"{label} 获取到 {len(rows)} 个原始节点")
+                return rows, source
+            raise RuntimeError("返回 0 行数据")
+        except Exception as exc:  # noqa: BLE001 - 逐个降级
+            msg = f"{label} 失败: {exc}"
+            log("VPN GATE", msg)
+            errors.append(msg)
+    die("VPN GATE", "全部数据源均不可用：" + " | ".join(errors[-3:]))
 
 
 def parse_csv(text: str) -> list[dict[str, Any]]:
