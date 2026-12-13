@@ -196,6 +196,9 @@ jobs:
           echo "nodes worker 发布 -> HTTP ${code}"
           head -c 300 /tmp/nodes-put.json 2>/dev/null || true
           echo
+          if [ "${code}" != "200" ]; then
+            echo "::notice::nodes worker 未被更新（HTTP ${code}）：现有 CF_API_TOKEN 缺 Workers Scripts:Edit 权限。订阅(ADD.txt)与 GitHub Pages 已更新，功能不受影响。"
+          fi
           echo "--- 发布后回读校验 ---"
           for i in 1 2 3 4 5; do
             sleep 4
