@@ -174,3 +174,33 @@ jobs:
           git commit -m "chore: keepalive ${today}（防止 60 天无提交导致定时任务停用）"
           git push
           echo "保活提交完成：${today}"
+
+      - name: Publish nodes.txt to nodes worker
+        if: always()
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          set -u
+          echo "本地行数：$(grep -c . public/nodes.txt || true)"
+          if [ -z "${CF_API_TOKEN:-}" ] || [ -z "${CF_ACCOUNT_ID:-}" ]; then
+            echo "::notice::缺少 CF_API_TOKEN / CF_ACCOUNT_ID，跳过 nodes worker 发布"
+            exit 0
+          fi
+          node build_nodes_worker.mjs
+          code=$(curl -sS -o /tmp/nodes-put.json -w '%{http_code}' --max-time 120 \
+            -H "Authorization: Bearer ${CF_API_TOKEN}" \
+            -F "metadata=@metadata.json;type=application/json" \
+            -F "index.js=@worker.js;type=application/javascript+module" \
+            "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/scripts/nodes")
+          echo "nodes worker 发布 -> HTTP ${code}"
+          head -c 300 /tmp/nodes-put.json 2>/dev/null || true
+          echo
+          echo "--- 发布后回读校验 ---"
+          for i in 1 2 3 4 5; do
+            sleep 4
+            if curl -sS --max-time 30 -o /tmp/nodes-live.txt "https://nodes.2673706903.workers.dev/nodes.txt"; then break; fi
+          done
+          echo "线上行数：$(grep -c . /tmp/nodes-live.txt 2>/dev/null || echo 0)"
+          sha256sum /tmp/nodes-live.txt public/nodes.txt 2>/dev/null || true
+          echo "线上首行：$(head -n 1 /tmp/nodes-live.txt 2>/dev/null)"
