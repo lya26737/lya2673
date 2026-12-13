@@ -1,0 +1,35 @@
+name: CF Probe
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Probe Cloudflare permissions
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          set -u
+          A="$CF_ACCOUNT_ID"; H="Authorization: Bearer $CF_API_TOKEN"
+          api() { # method path [extra curl args...]
+            m="$1"; p="$2"; shift 2
+            printf '%-6s %-55s -> ' "$m" "$p"
+            curl -sS -o /tmp/b.json -w '%{http_code}' -X "$m" -H "$H" "$@" "https://api.cloudflare.com/client/v4$p"
+            printf '  '; head -c 180 /tmp/b.json; echo
+          }
+          api GET "/user/tokens/verify"
+          api GET "/accounts/$A/workers/subdomain"
+          api GET "/accounts/$A/workers/scripts"
+          api GET "/accounts/$A/workers/scripts/nodes"
+          api GET "/accounts/$A/storage/kv/namespaces"
+          # 试传一个探针脚本，看 multipart 上传是否被接受
+          printf 'export default {fetch(){return new Response("probe")}}' > probe.js
+          echo '{"main_module":"index.js","compatibility_date":"2025-05-01"}' > meta.json
+          printf '%-6s %-55s -> ' PUT "/accounts/$A/workers/scripts/nodes-probe"
+          curl -sS -o /tmp/p.json -w '%{http_code}' -X PUT -H "$H" \
+            -F "metadata=@meta.json;type=application/json" \
+            -F "index.js=@probe.js;filename=index.js;type=application/javascript+module" \
+            "https://api.cloudflare.com/client/v4/accounts/$A/workers/scripts/nodes-probe"
+          printf '  '; head -c 300 /tmp/p.json; echo
