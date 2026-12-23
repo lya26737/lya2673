@@ -188,16 +188,29 @@ jobs:
             exit 0
           fi
           node build_nodes_worker.mjs
-          code=$(curl -sS -o /tmp/nodes-put.json -w '%{http_code}' --max-time 120 \
+          echo "--- 创建 nodes worker 新版本 ---"
+          vcode=$(curl -sS -o /tmp/nodes-ver.json -w '%{http_code}' --max-time 120 -X POST \
             -H "Authorization: Bearer ${CF_API_TOKEN}" \
             -F "metadata=@metadata.json;type=application/json" \
             -F "index.js=@worker.js;type=application/javascript+module;filename=index.js" \
-            "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/scripts/nodes")
-          echo "nodes worker 发布 -> HTTP ${code}"
-          head -c 300 /tmp/nodes-put.json 2>/dev/null || true
-          echo
-          if [ "${code}" != "200" ]; then
-            echo "::error::nodes worker 发布失败（HTTP ${code}），请检查组 CF_API_TOKEN 是否具备 Workers Scripts:Edit 权限"
+            "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/scripts/nodes/versions?bindings_inherit=strict")
+          echo "版本创建 -> HTTP ${vcode}"
+          head -c 300 /tmp/nodes-ver.json 2>/dev/null || true; echo
+          version_id=$(python3 -c 'import json;d=json.load(open("/tmp/nodes-ver.json"));print((d.get("result") or {}).get("id",""))' 2>/dev/null || true)
+          if [ "${vcode}" != "200" ] || [ -z "${version_id}" ]; then
+            echo "::error::创建 nodes worker 新版本失败（HTTP ${vcode}）"
+            exit 1
+          fi
+          echo "--- 发布版本 ${version_id} ---"
+          dcode=$(curl -sS -o /tmp/nodes-dep.json -w '%{http_code}' --max-time 120 -X POST \
+            -H "Authorization: Bearer ${CF_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data-binary "{\"strategy\":\"percentage\",\"versions\":[{\"version_id\":\"${version_id}\",\"percentage\":100}],\"annotations\":{\"workers/message\":\"ci refresh nodes\"}}" \
+            "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/scripts/nodes/deployments")
+          echo "部署 -> HTTP ${dcode}"
+          head -c 300 /tmp/nodes-dep.json 2>/dev/null || true; echo
+          if [ "${dcode}" != "200" ]; then
+            echo "::error::nodes worker 部署失败（HTTP ${dcode}）"
             exit 1
           fi
           echo "--- 发布后回读校验 ---"
