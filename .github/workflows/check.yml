@@ -191,19 +191,31 @@ jobs:
           code=$(curl -sS -o /tmp/nodes-put.json -w '%{http_code}' --max-time 120 \
             -H "Authorization: Bearer ${CF_API_TOKEN}" \
             -F "metadata=@metadata.json;type=application/json" \
-            -F "index.js=@worker.js;type=application/javascript+module" \
+            -F "index.js=@worker.js;type=application/javascript+module;filename=index.js" \
             "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/scripts/nodes")
           echo "nodes worker 发布 -> HTTP ${code}"
           head -c 300 /tmp/nodes-put.json 2>/dev/null || true
           echo
           if [ "${code}" != "200" ]; then
-            echo "::notice::nodes worker 未被更新（HTTP ${code}）：现有 CF_API_TOKEN 缺 Workers Scripts:Edit 权限。订阅(ADD.txt)与 GitHub Pages 已更新，功能不受影响。"
+            echo "::error::nodes worker 发布失败（HTTP ${code}），请检查组 CF_API_TOKEN 是否具备 Workers Scripts:Edit 权限"
+            exit 1
           fi
           echo "--- 发布后回读校验 ---"
-          for i in 1 2 3 4 5; do
+          local_lines=$(grep -c . public/nodes.txt || true)
+          sha_local=$(sha256sum public/nodes.txt | awk '{print $1}')
+          live_ok=0
+          for i in 1 2 3 4 5 6 7 8; do
             sleep 4
-            if curl -sS --max-time 30 -o /tmp/nodes-live.txt "https://nodes.2673706903.workers.dev/nodes.txt"; then break; fi
+            if curl -sS --max-time 30 -o /tmp/nodes-live.txt "https://nodes.2673706903.workers.dev/nodes.txt"; then
+              live_lines=$(grep -c . /tmp/nodes-live.txt || true)
+              sha_live=$(sha256sum /tmp/nodes-live.txt | awk '{print $1}')
+              echo "回读 ${i}: 线上行数=${live_lines} 本地行数=${local_lines}"
+              if [ "${live_lines}" = "${local_lines}" ] && [ "${sha_live}" = "${sha_local}" ]; then live_ok=1; break; fi
+            fi
           done
-          echo "线上行数：$(grep -c . /tmp/nodes-live.txt 2>/dev/null || echo 0)"
-          sha256sum /tmp/nodes-live.txt public/nodes.txt 2>/dev/null || true
-          echo "线上首行：$(head -n 1 /tmp/nodes-live.txt 2>/dev/null)"
+          if [ "${live_ok}" != "1" ]; then
+            sha256sum /tmp/nodes-live.txt public/nodes.txt 2>/dev/null || true
+            echo "::error::nodes worker 回读校验失败：线上内容与本地不一致"
+            exit 1
+          fi
+          echo "回读校验通过：线上与本地一致（${local_lines} 行）"
